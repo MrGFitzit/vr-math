@@ -1,0 +1,770 @@
+<title>Division Table VR</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+/* Layout: one full-screen 3D scene, with a small help card pinned to a corner. */
+:root {
+  --bg: #dfe9f2;
+  --card: rgba(255, 255, 255, 0.92);
+  --fg: #1d2a3a;
+  --muted: #4d5d70;
+  --accent: #2f6db5;
+  --accent-fg: #ffffff;
+  --line: #c3d1df;
+  --font: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1b2430; --card: rgba(22, 30, 41, 0.92); --fg: #eef3f8; --muted: #a8b6c6;
+    --accent: #6aa5ec; --accent-fg: #0d1520; --line: #34445a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1b2430; --card: rgba(22, 30, 41, 0.92); --fg: #eef3f8; --muted: #a8b6c6;
+  --accent: #6aa5ec; --accent-fg: #0d1520; --line: #34445a; color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font); overflow: hidden; }
+#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.hud {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  max-width: min(340px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px 14px; display: grid; gap: 6px; box-shadow: 0 6px 20px rgba(20, 35, 60, 0.15);
+}
+.hud h1 { margin: 0; font-size: 1.15rem; text-wrap: balance; }
+.eyebrow { margin: 0; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.how { margin: 0; font-size: 0.88rem; line-height: 1.4; color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#vr {
+  font: 700 0.95rem var(--font); padding: 8px 14px; border-radius: 8px; border: 0;
+  background: var(--accent); color: var(--accent-fg); cursor: pointer;
+}
+#vr:disabled { opacity: 0.55; cursor: default; }
+#vr:focus-visible, #hide:focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }
+#hide { font: 0.8rem var(--font); background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; padding: 4px; }
+.note { font-size: 0.8rem; color: var(--muted); line-height: 1.35; min-width: 0; }
+.hud.small .how, .hud.small .note, .hud.small .eyebrow { display: none; }
+</style>
+
+<canvas id="scene" aria-label="A 3D table with base-ten blocks to share into equal groups"></canvas>
+<div class="hud" id="hud">
+  <p class="eyebrow">Base-ten blocks</p>
+  <h1>Division Table</h1>
+  <p class="how">Share the blocks so every group gets the same amount. Drag with a mouse or finger, or open this in a Quest headset and point, then pull the trigger or pinch to grab.</p>
+  <div class="row">
+    <button id="vr" type="button" disabled>Checking for VR…</button>
+    <button id="hide" type="button">Hide help</button>
+  </div>
+  <span id="vrnote" class="note"></span>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Settings ----------
+const U = 0.028;            // size of one ones cube (meters)
+const GAP = 0.005;
+const STEP = U + GAP;
+const TABLE_Y = 0.74;       // table top height
+const FONT = '"Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif';
+const MAT_W = 0.32, MAT_D = 0.30;
+const SUPPLY = { x: -0.62, z: -0.72, w: 0.40, d: 0.80 };
+const BIN = { x: 0.765, z: -0.72, w: 0.15, d: 0.30, h: 0.09 };
+const PROBLEMS = [
+  { a: 48, b: 4 },
+  { a: 63, b: 3 },
+  { a: 52, b: 4 },
+  { a: 75, b: 5 },
+  { a: 72, b: 6 },
+];
+const COLORS = { navy: '#1d2a3a', good: '#1f7a45', warn: '#a3530d', info: '#2f5f9e' };
+
+// Wait briefly for the web font so labels drawn on canvases use it.
+try {
+  await Promise.race([
+    document.fonts.load('700 40px "Atkinson Hyperlegible"'),
+    new Promise(r => setTimeout(r, 1500)),
+  ]);
+} catch (e) { /* fall back to system fonts */ }
+
+// ---------- Renderer, scene, camera ----------
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdfe9f2);
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 50);
+function placeCamera() {
+  const a = window.innerWidth / window.innerHeight;
+  camera.aspect = a;
+  const extra = a < 1.3 ? (1.3 - a) * 1.5 : 0;
+  camera.position.set(0.05, 1.42 + extra * 0.45, 0.32 + extra);
+  camera.lookAt(0.05, 0.95, -0.8);
+  camera.updateProjectionMatrix();
+}
+placeCamera();
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8f8270, 1.7));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(1.2, 3, 2);
+scene.add(sun);
+
+// ---------- Helpers ----------
+function makeCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return { c, ctx, tex };
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function flatPlane(w, d, tex, y) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: tex, transparent: true }));
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = y;
+  return m;
+}
+
+// ---------- Room ----------
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshStandardMaterial({ color: 0xc6b293 }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(14, 5), new THREE.MeshStandardMaterial({ color: 0xb7d2c6 }));
+wall.position.set(0, 2.5, -3.2);
+scene.add(wall);
+
+const woodTop = new THREE.MeshStandardMaterial({ color: 0xd9bb8c, roughness: 0.8 });
+const woodLeg = new THREE.MeshStandardMaterial({ color: 0x6d5a45 });
+const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.04, 0.94), woodTop);
+tableTop.position.set(0, TABLE_Y - 0.02, -0.72);
+scene.add(tableTop);
+for (const [x, z] of [[-0.82, -0.3], [0.82, -0.3], [-0.82, -1.14], [0.82, -1.14]]) {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, TABLE_Y - 0.04, 0.05), woodLeg);
+  leg.position.set(x, (TABLE_Y - 0.04) / 2, z);
+  scene.add(leg);
+}
+
+// Supply area
+{
+  const { ctx, tex } = makeCanvas(400, 800);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  roundRect(ctx, 6, 6, 388, 788, 24); ctx.fill();
+  ctx.setLineDash([18, 12]); ctx.lineWidth = 6; ctx.strokeStyle = '#8a7a62'; ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = COLORS.navy; ctx.font = `700 40px ${FONT}`; ctx.textAlign = 'center';
+  ctx.fillText('Blocks to share', 200, 765);
+  const p = flatPlane(SUPPLY.w, SUPPLY.d, tex, TABLE_Y + 0.001);
+  p.position.x = SUPPLY.x; p.position.z = SUPPLY.z;
+  scene.add(p);
+}
+
+// Trading bin
+const binGroup = new THREE.Group();
+const binMat = new THREE.MeshStandardMaterial({ color: 0x3f6fa8 });
+{
+  const t = 0.008;
+  const parts = [
+    [BIN.w, t, BIN.d, 0, t / 2, 0],
+    [BIN.w, BIN.h, t, 0, BIN.h / 2, -BIN.d / 2],
+    [BIN.w, BIN.h, t, 0, BIN.h / 2, BIN.d / 2],
+    [t, BIN.h, BIN.d, -BIN.w / 2, BIN.h / 2, 0],
+    [t, BIN.h, BIN.d, BIN.w / 2, BIN.h / 2, 0],
+  ];
+  for (const [w, h, d, x, y, z] of parts) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), binMat);
+    m.position.set(x, y, z);
+    binGroup.add(m);
+  }
+  binGroup.position.set(BIN.x, TABLE_Y, BIN.z);
+  scene.add(binGroup);
+  const { ctx, tex } = makeCanvas(300, 240);
+  ctx.fillStyle = '#ffffff'; roundRect(ctx, 4, 4, 292, 232, 22); ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = '#3f6fa8'; ctx.stroke();
+  ctx.fillStyle = COLORS.navy; ctx.textAlign = 'center';
+  ctx.font = `700 46px ${FONT}`; ctx.fillText('Trade', 150, 62);
+  ctx.font = `400 34px ${FONT}`;
+  ctx.fillText('1 ten', 150, 115);
+  ctx.fillText('for', 150, 157);
+  ctx.fillText('10 ones', 150, 199);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.12), new THREE.MeshStandardMaterial({ map: tex, transparent: true }));
+  sign.position.set(BIN.x, TABLE_Y + 0.19, BIN.z - 0.1);
+  sign.rotation.x = -0.25;
+  scene.add(sign);
+}
+
+// ---------- Whiteboard ----------
+const board = makeCanvas(1400, 640);
+{
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.70, 0.03), new THREE.MeshStandardMaterial({ color: 0x8c96a3 }));
+  frame.position.set(0, 1.45, -1.32);
+  scene.add(frame);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.64), new THREE.MeshBasicMaterial({ map: board.tex }));
+  face.position.set(0, 1.45, -1.30);
+  scene.add(face);
+}
+
+// ---------- Buttons ----------
+const buttons = [];
+function makeButton(id, label, x) {
+  const cv = makeCanvas(400, 128);
+  const side = new THREE.MeshStandardMaterial({ color: 0x2f6db5 });
+  const front = new THREE.MeshStandardMaterial({ map: cv.tex });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.096, 0.03), [side, side, side, side, front, side]);
+  mesh.position.set(x, 1.0, -1.24);
+  const btn = { id, label, mesh, cv, enabled: true, pressT: 0, front };
+  mesh.userData.button = btn;
+  scene.add(mesh);
+  buttons.push(btn);
+  drawButton(btn);
+  return btn;
+}
+function drawButton(btn) {
+  const { ctx, tex } = btn.cv;
+  ctx.clearRect(0, 0, 400, 128);
+  ctx.fillStyle = btn.enabled ? '#2f6db5' : '#9aa8b8';
+  ctx.fillRect(0, 0, 400, 128);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 56px ${FONT}`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(btn.label, 200, 68);
+  tex.needsUpdate = true;
+}
+const btnCheck = makeButton('check', 'Check', -0.36);
+const btnReset = makeButton('reset', 'Start over', 0);
+const btnNext = makeButton('next', 'Next', 0.36);
+
+// ---------- Block materials ----------
+function cellTexture(cells, color, edge) {
+  const { ctx, tex } = makeCanvas(64 * cells, 64);
+  ctx.fillStyle = color; ctx.fillRect(0, 0, 64 * cells, 64);
+  ctx.strokeStyle = edge; ctx.lineWidth = 4;
+  for (let i = 0; i < cells; i++) ctx.strokeRect(i * 64 + 2, 2, 60, 60);
+  return tex;
+}
+const TEX = {
+  tenLong: cellTexture(10, '#5b9bd8', '#2b5d92'),
+  tenEnd: cellTexture(1, '#5b9bd8', '#2b5d92'),
+  one: cellTexture(1, '#f2b134', '#a86d0b'),
+};
+const GEO = { ten: new THREE.BoxGeometry(10 * U, U, U), one: new THREE.BoxGeometry(U, U, U) };
+function blockMaterials(kind) {
+  if (kind === 'ten') {
+    const long = () => new THREE.MeshStandardMaterial({ map: TEX.tenLong });
+    const end = new THREE.MeshStandardMaterial({ map: TEX.tenEnd });
+    const mats = [end, end, long(), long(), long(), long()];
+    return mats;
+  }
+  const m = new THREE.MeshStandardMaterial({ map: TEX.one });
+  return [m, m, m, m, m, m];
+}
+
+// ---------- Game state ----------
+let pIndex = 0;
+let solved = false;
+let trades = 0;
+let blocks = [];
+let mats = [];
+let message = { text: '', tone: 'info' };
+
+function makeBlock(kind, loc, pos) {
+  const mesh = new THREE.Mesh(GEO[kind], blockMaterials(kind));
+  const b = { kind, loc, mesh, target: new THREE.Vector3(), held: false };
+  mesh.userData.block = b;
+  if (pos) mesh.position.copy(pos);
+  scene.add(mesh);
+  blocks.push(b);
+  return b;
+}
+function removeBlock(b) {
+  scene.remove(b.mesh);
+  const uniq = new Set(b.mesh.material);
+  uniq.forEach(m => m.dispose());
+  blocks = blocks.filter(x => x !== b);
+}
+
+function buildMats(n) {
+  for (const m of mats) { scene.remove(m.mesh); scene.remove(m.label); }
+  mats = [];
+  const cols = n <= 3 ? n : (n === 4 ? 2 : 3);
+  const rows = Math.ceil(n / cols);
+  const cxMid = 0.15, czMid = -0.72, dx = 0.35, dz = 0.37;
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols), c = i % cols;
+    const inRow = Math.min(cols, n - r * cols);
+    const cx = cxMid + (c - (inRow - 1) / 2) * dx;
+    const cz = czMid + (r - (rows - 1) / 2) * dz;
+    const cv = makeCanvas(320, 300);
+    const ctx = cv.ctx;
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    roundRect(ctx, 5, 5, 310, 290, 22); ctx.fill();
+    ctx.lineWidth = 6; ctx.strokeStyle = '#6d8fb3'; ctx.stroke();
+    ctx.fillStyle = '#3d5878'; ctx.font = `700 30px ${FONT}`; ctx.textAlign = 'center';
+    ctx.fillText(`Group ${i + 1}`, 160, 280);
+    const mesh = flatPlane(MAT_W, MAT_D, cv.tex, TABLE_Y + 0.001);
+    mesh.position.x = cx; mesh.position.z = cz;
+    scene.add(mesh);
+    const lc = makeCanvas(256, 128);
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.065), new THREE.MeshBasicMaterial({ map: lc.tex, transparent: true }));
+    label.position.set(cx + 0.11, TABLE_Y + 0.09, cz - MAT_D / 2 + 0.02);
+    label.rotation.x = -0.35;
+    label.visible = false;
+    scene.add(label);
+    mats.push({ cx, cz, mesh, label, lc });
+  }
+}
+
+// Lay out the blocks in one place (the supply or a group mat) neatly in rows.
+function arrange(loc) {
+  const here = blocks.filter(b => b.loc === loc && !b.held);
+  const tens = here.filter(b => b.kind === 'ten');
+  const ones = here.filter(b => b.kind === 'one');
+  let cx, zBack, depth, cols;
+  if (loc === 'supply') { cx = SUPPLY.x; zBack = SUPPLY.z - SUPPLY.d / 2 + 0.03; depth = SUPPLY.d - 0.10; cols = 10; }
+  else { const m = mats[loc]; cx = m.cx; zBack = m.cz - MAT_D / 2 + 0.025; depth = MAT_D - 0.06; cols = 8; }
+  const maxRows = Math.max(1, Math.floor(depth / STEP));
+  const rows = tens.map(b => [b]);
+  for (let i = 0; i < ones.length; i += cols) rows.push(ones.slice(i, i + cols));
+  const left = cx - (cols * STEP) / 2 + STEP / 2;
+  rows.forEach((row, r) => {
+    const layer = Math.floor(r / maxRows), rr = r % maxRows;
+    const z = zBack + U / 2 + rr * STEP;
+    const y = TABLE_Y + U / 2 + layer * U;
+    row.forEach((b, k) => {
+      if (b.kind === 'ten') b.target.set(cx, y, z);
+      else b.target.set(left + k * STEP, y, z);
+    });
+  });
+}
+function arrangeAll() { arrange('supply'); mats.forEach((_, i) => arrange(i)); }
+
+function valueAt(loc) {
+  return blocks.filter(b => b.loc === loc).reduce((s, b) => s + (b.kind === 'ten' ? 10 : 1), 0);
+}
+
+function setupProblem(i) {
+  pIndex = i; solved = false; trades = 0;
+  for (const b of [...blocks]) removeBlock(b);
+  const { a, b } = PROBLEMS[i];
+  buildMats(b);
+  const tens = Math.floor(a / 10), ones = a % 10;
+  for (let k = 0; k < tens; k++) makeBlock('ten', 'supply');
+  for (let k = 0; k < ones; k++) makeBlock('one', 'supply');
+  arrangeAll();
+  for (const bl of blocks) bl.mesh.position.copy(bl.target);
+  message = { text: 'Share the tens first. If a ten is left over, trade it for 10 ones.', tone: 'info' };
+  btnNext.label = 'Next';
+  btnNext.enabled = false;
+  drawButton(btnNext);
+  drawBoard();
+}
+
+function drawBoard() {
+  const { ctx, tex } = board;
+  const { a, b } = PROBLEMS[pIndex];
+  const q = a / b;
+  ctx.fillStyle = '#fbfcfd'; ctx.fillRect(0, 0, 1400, 640);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#5c6f86'; ctx.font = `700 40px ${FONT}`;
+  ctx.fillText(`Problem ${pIndex + 1} of ${PROBLEMS.length}`, 60, 80);
+  // progress dots
+  for (let i = 0; i < PROBLEMS.length; i++) {
+    ctx.beginPath(); ctx.arc(1340 - (PROBLEMS.length - 1 - i) * 46, 66, 15, 0, Math.PI * 2);
+    ctx.fillStyle = i < pIndex || (i === pIndex && solved) ? '#1f7a45' : (i === pIndex ? '#2f6db5' : '#d3dbe4');
+    ctx.fill();
+  }
+  ctx.fillStyle = COLORS.navy; ctx.font = `700 170px ${FONT}`;
+  ctx.fillText(solved ? `${a} ÷ ${b} = ${q}` : `${a} ÷ ${b} = ?`, 60, 270);
+  ctx.font = `400 46px ${FONT}`; ctx.fillStyle = '#34465c';
+  ctx.fillText(`Share ${a} into ${b} equal groups.`, 60, 360);
+  // feedback panel
+  const tone = COLORS[message.tone] || COLORS.info;
+  ctx.fillStyle = message.tone === 'good' ? '#e5f4ea' : message.tone === 'warn' ? '#fbefe2' : '#e8f0fa';
+  roundRect(ctx, 40, 410, 1320, 190, 26); ctx.fill();
+  ctx.fillStyle = tone; ctx.font = `700 46px ${FONT}`;
+  wrapText(ctx, message.text, 80, 485, 1240, 60);
+  tex.needsUpdate = true;
+}
+function wrapText(ctx, text, x, y, maxW, lh) {
+  const lines = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const w of para.split(' ')) {
+      const t = line ? line + ' ' + w : w;
+      if (ctx.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t;
+    }
+    lines.push(line);
+  }
+  lines.slice(0, 2).forEach((l, i) => ctx.fillText(l, x, y + i * lh));
+}
+function say(text, tone) { message = { text, tone }; drawBoard(); }
+
+function hideCounts() { mats.forEach(m => { m.label.visible = false; }); }
+function showCounts(vals, good) {
+  mats.forEach((m, i) => {
+    const { ctx, tex } = m.lc;
+    ctx.clearRect(0, 0, 256, 128);
+    ctx.fillStyle = good ? '#1f7a45' : '#a3530d';
+    roundRect(ctx, 4, 4, 248, 120, 30); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.font = `700 76px ${FONT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(vals[i]), 128, 70);
+    tex.needsUpdate = true;
+    m.label.visible = true;
+  });
+}
+
+// ---------- Moving blocks ----------
+function inBin(p) {
+  return Math.abs(p.x - BIN.x) < BIN.w / 2 + 0.03 && Math.abs(p.z - BIN.z) < BIN.d / 2 + 0.03;
+}
+function matAt(p) {
+  return mats.findIndex(m => Math.abs(p.x - m.cx) < MAT_W / 2 + 0.03 && Math.abs(p.z - m.cz) < MAT_D / 2 + 0.03);
+}
+function dropBlock(b, p) {
+  const from = b.loc;
+  b.held = false;
+  if (solved) { b.loc = from; arrange(from); return; }
+  hideCounts();
+  if (inBin(p)) {
+    if (b.kind === 'ten') { tradeTen(b, from); return; }
+    b.loc = 'supply';
+    say('The trading bin only takes tens. Put ones in a group.', 'warn');
+  } else {
+    const mi = matAt(p);
+    b.loc = mi >= 0 ? mi : 'supply';
+    if (message.tone !== 'info') say('Share the tens first. If a ten is left over, trade it for 10 ones.', 'info');
+  }
+  arrange(from); arrange(b.loc);
+}
+function tradeTen(b, from) {
+  const at = new THREE.Vector3(BIN.x, TABLE_Y + 0.05, BIN.z);
+  removeBlock(b);
+  for (let k = 0; k < 10; k++) {
+    const p = at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.08, Math.random() * 0.06, (Math.random() - 0.5) * 0.2));
+    makeBlock('one', 'supply', p);
+  }
+  trades++;
+  arrange(from); arrange('supply');
+  binMat.emissive.setHex(0x335577); binFlash = 0.5;
+  chime([523, 784]);
+  say('You traded 1 ten for 10 ones. Now share the ones.', 'info');
+}
+
+function check() {
+  if (solved) return;
+  const { a, b } = PROBLEMS[pIndex];
+  const left = blocks.filter(x => x.loc === 'supply');
+  if (left.length) {
+    const tensLeft = left.filter(x => x.kind === 'ten').length;
+    if (tensLeft > 0 && tensLeft < b) {
+      say(`${tensLeft} ${tensLeft === 1 ? 'ten is' : 'tens are'} left, but there are ${b} groups. Trade a ten for 10 ones.`, 'warn');
+    } else {
+      say('Some blocks are still waiting. Every block needs a group.', 'warn');
+    }
+    buzz();
+    return;
+  }
+  const vals = mats.map((_, i) => valueAt(i));
+  const equal = vals.every(v => v === vals[0]);
+  showCounts(vals, equal);
+  if (!equal) {
+    say('The groups are not equal yet. Move blocks until every group has the same amount.', 'warn');
+    buzz();
+    return;
+  }
+  solved = true;
+  const q = a / b;
+  const t = Math.floor(q / 10), o = q % 10;
+  const parts = [];
+  if (t) parts.push(`${t} ${t === 1 ? 'ten' : 'tens'}`);
+  if (o) parts.push(`${o} ${o === 1 ? 'one' : 'ones'}`);
+  const tradeNote = trades ? ` You traded ${trades} ${trades === 1 ? 'ten' : 'tens'} for ones.` : '';
+  const last = pIndex === PROBLEMS.length - 1;
+  say(`Yes! Each group gets ${q}: ${parts.join(' and ')}.${tradeNote}${last ? '\nYou solved all 5!' : ''}`, 'good');
+  btnNext.label = last ? 'Play again' : 'Next';
+  btnNext.enabled = true;
+  drawButton(btnNext);
+  chime([523, 659, 784, 1047]);
+  confetti();
+}
+
+function pressButton(btn) {
+  if (!btn.enabled) return;
+  btn.pressT = 0.15;
+  if (btn.id === 'check') check();
+  else if (btn.id === 'reset') setupProblem(pIndex);
+  else if (btn.id === 'next' && solved) setupProblem((pIndex + 1) % PROBLEMS.length);
+}
+
+// ---------- Sound (starts after the first tap or trigger) ----------
+let audio = null;
+function unlockAudio() {
+  if (audio) return;
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+}
+function tone(freq, start, len, type = 'sine', vol = 0.18) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, audio.currentTime + start);
+  g.gain.exponentialRampToValueAtTime(vol, audio.currentTime + start + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + start + len);
+  o.connect(g).connect(audio.destination);
+  o.start(audio.currentTime + start); o.stop(audio.currentTime + start + len + 0.05);
+}
+function chime(notes) { notes.forEach((f, i) => tone(f, i * 0.11, 0.35)); }
+function buzz() { tone(196, 0, 0.25, 'triangle', 0.12); }
+
+// ---------- Confetti ----------
+const confettiBits = [];
+const confettiGeo = new THREE.PlaneGeometry(0.018, 0.012);
+function confetti() {
+  const colors = [0xf2b134, 0x5b9bd8, 0x1f9a55, 0xe2574c, 0x9b6bd6];
+  for (let i = 0; i < 70; i++) {
+    const m = new THREE.Mesh(confettiGeo, new THREE.MeshBasicMaterial({ color: colors[i % colors.length], side: THREE.DoubleSide, transparent: true }));
+    m.position.set((Math.random() - 0.5) * 0.9, 1.15 + Math.random() * 0.2, -1.1 + Math.random() * 0.2);
+    const v = new THREE.Vector3((Math.random() - 0.5) * 1.2, 1.2 + Math.random() * 1.2, 0.3 + Math.random() * 0.6);
+    scene.add(m);
+    confettiBits.push({ m, v, life: 2.2, spin: new THREE.Vector3(Math.random() * 8, Math.random() * 8, 0) });
+  }
+}
+
+// ---------- Picking ----------
+const raycaster = new THREE.Raycaster();
+function pickables() { return [...blocks.map(b => b.mesh), ...buttons.map(b => b.mesh)]; }
+function firstHit() {
+  const hits = raycaster.intersectObjects(pickables(), false);
+  if (!hits.length) return null;
+  const o = hits[0].object;
+  return { block: o.userData.block, button: o.userData.button, distance: hits[0].distance };
+}
+let hovered = new Set();
+function setHover(list) {
+  const next = new Set(list.filter(Boolean));
+  for (const o of hovered) if (!next.has(o)) glow(o, false);
+  for (const o of next) if (!hovered.has(o)) glow(o, true);
+  hovered = next;
+}
+function glow(o, on) {
+  const mats = o.block ? o.block.mesh.material : [o.button.front];
+  new Set(mats).forEach(m => m.emissive && m.emissive.setHex(on ? 0x2a2a2a : 0x000000));
+}
+function hoverKey(hit) { if (!hit) return null; return hit.block ? hit.block.mesh.userData : hit.button.mesh.userData; }
+
+// ---------- Mouse and touch ----------
+const pointer = new THREE.Vector2();
+const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(TABLE_Y + 0.05));
+const tmpV = new THREE.Vector3();
+let drag = null;
+function setPointer(e) {
+  const r = canvas.getBoundingClientRect();
+  pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+}
+canvas.addEventListener('pointerdown', e => {
+  if (renderer.xr.isPresenting) return;
+  unlockAudio();
+  setPointer(e);
+  const hit = firstHit();
+  if (!hit) return;
+  if (hit.button) { pressButton(hit.button); return; }
+  if (solved) return;
+  drag = hit.block; drag.held = true;
+  canvas.setPointerCapture(e.pointerId);
+  moveDrag();
+});
+canvas.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting) return;
+  setPointer(e);
+  if (drag) { moveDrag(); return; }
+  const hit = firstHit();
+  canvas.style.cursor = hit && (hit.button ? hit.button.enabled : !solved) ? 'pointer' : 'default';
+  setHover([hoverKey(hit)]);
+});
+function endDrag() {
+  if (!drag) return;
+  const b = drag; drag = null;
+  dropBlock(b, b.mesh.position.clone());
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+function moveDrag() {
+  if (raycaster.ray.intersectPlane(dragPlane, tmpV)) {
+    tmpV.x = THREE.MathUtils.clamp(tmpV.x, -0.9, 0.9);
+    tmpV.z = THREE.MathUtils.clamp(tmpV.z, -1.2, -0.2);
+    drag.mesh.position.copy(tmpV);
+    drag.target.copy(tmpV);
+  }
+}
+
+// ---------- Quest controllers and hands ----------
+const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
+const tmpM = new THREE.Matrix4();
+const controllers = [0, 1].map(i => {
+  const c = renderer.xr.getController(i);
+  const line = new THREE.Line(rayGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 }));
+  line.scale.z = 2;
+  c.add(line);
+  c.userData = { line, held: null, isHand: false };
+  const start = () => { unlockAudio(); grab(c); };
+  const end = () => release(c);
+  c.addEventListener('selectstart', start);
+  c.addEventListener('selectend', end);
+  c.addEventListener('squeezestart', start);
+  c.addEventListener('squeezeend', end);
+  c.addEventListener('connected', e => { c.userData.isHand = !!e.data.hand; });
+  scene.add(c);
+  const grip = renderer.xr.getControllerGrip(i);
+  const knob = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.11), new THREE.MeshStandardMaterial({ color: 0x3a4757 }));
+  grip.add(knob);
+  grip.addEventListener('connected', e => { grip.visible = !e.data.hand; });
+  scene.add(grip);
+  return c;
+});
+const hands = [0, 1].map(i => { const h = renderer.xr.getHand(i); scene.add(h); return h; });
+const dotGeo = new THREE.SphereGeometry(1, 10, 8);
+const dotMat = new THREE.MeshStandardMaterial({ color: 0xf3d6c2 });
+
+function aim(c) {
+  tmpM.identity().extractRotation(c.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+}
+function grab(c) {
+  if (c.userData.held) return;
+  aim(c);
+  const hit = firstHit();
+  if (!hit) return;
+  if (hit.button) { pressButton(hit.button); return; }
+  if (solved || hit.block.held) return;
+  hit.block.held = true;
+  c.attach(hit.block.mesh);
+  c.userData.held = hit.block;
+}
+function release(c) {
+  const b = c.userData.held;
+  if (!b) return;
+  c.userData.held = null;
+  scene.attach(b.mesh);
+  dropBlock(b, b.mesh.position.clone());
+}
+
+// ---------- Enter VR ----------
+const vrBtn = document.getElementById('vr');
+const vrNote = document.getElementById('vrnote');
+let session = null;
+async function initXR() {
+  if (!('xr' in navigator)) {
+    vrBtn.textContent = 'VR not available here';
+    vrNote.textContent = 'Open this page in the Quest browser to play in VR.';
+    return;
+  }
+  try {
+    const ok = await navigator.xr.isSessionSupported('immersive-vr');
+    if (ok) { vrBtn.textContent = 'Enter VR'; vrBtn.disabled = false; vrNote.textContent = ''; }
+    else { vrBtn.textContent = 'VR not available here'; vrNote.textContent = 'Open this page in the Quest browser to play in VR.'; }
+  } catch (e) {
+    vrBtn.textContent = 'VR blocked here';
+    vrNote.textContent = 'This viewer does not allow VR. Open the page by itself in the Quest browser.';
+  }
+}
+vrBtn.addEventListener('click', async () => {
+  if (session) { session.end(); return; }
+  try {
+    const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+    s.addEventListener('end', () => { session = null; vrBtn.textContent = 'Enter VR'; });
+    await renderer.xr.setSession(s);
+    session = s;
+    vrBtn.textContent = 'Exit VR';
+    unlockAudio();
+  } catch (e) {
+    vrNote.textContent = `VR could not start here (${e.name}). Open the page by itself in the Quest browser.`;
+  }
+});
+initXR();
+
+const hud = document.getElementById('hud');
+document.getElementById('hide').addEventListener('click', e => {
+  const small = hud.classList.toggle('small');
+  e.target.textContent = small ? 'Show help' : 'Hide help';
+});
+
+// ---------- Main loop ----------
+const clock = new THREE.Clock();
+const idQ = new THREE.Quaternion();
+let binFlash = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const k = 1 - Math.exp(-dt * 16);
+  for (const b of blocks) {
+    if (b.held) continue;
+    b.mesh.position.lerp(b.target, k);
+    b.mesh.quaternion.slerp(idQ, k);
+  }
+  for (const btn of buttons) {
+    btn.pressT = Math.max(0, btn.pressT - dt);
+    btn.mesh.scale.z = btn.pressT > 0 ? 0.4 : 1;
+  }
+  if (binFlash > 0) { binFlash -= dt; if (binFlash <= 0) binMat.emissive.setHex(0x000000); }
+  for (let i = confettiBits.length - 1; i >= 0; i--) {
+    const c = confettiBits[i];
+    c.life -= dt;
+    c.v.y -= 3.2 * dt;
+    c.m.position.addScaledVector(c.v, dt);
+    c.m.rotation.x += c.spin.x * dt; c.m.rotation.y += c.spin.y * dt;
+    c.m.material.opacity = Math.min(1, c.life);
+    if (c.life <= 0 || c.m.position.y < 0) { scene.remove(c.m); c.m.material.dispose(); confettiBits.splice(i, 1); }
+  }
+  if (renderer.xr.isPresenting) {
+    const hov = [];
+    for (const c of controllers) {
+      aim(c);
+      const hit = c.userData.held ? null : firstHit();
+      c.userData.line.scale.z = hit ? hit.distance : 2;
+      hov.push(hoverKey(hit));
+    }
+    setHover(hov);
+    for (const h of hands) {
+      for (const name in h.joints) {
+        const j = h.joints[name];
+        if (!j.userData.dot) {
+          const d = new THREE.Mesh(dotGeo, dotMat);
+          j.add(d);
+          j.userData.dot = d;
+        }
+        const r = j.jointRadius || 0.008;
+        j.userData.dot.scale.setScalar(r);
+      }
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  placeCamera();
+});
+
+setupProblem(0);
+</script>
